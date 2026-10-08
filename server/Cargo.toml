@@ -4,4 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rand = { version = "0.10", features = ["thread_rng"] }
+russh = "0.64.1"
+tokio = "1.53.2"
 util = { path = "../util" }
