@@ -1,10 +1,12 @@
 use anyhow::Context;
 use clap::Parser;
 use russh::{
-    ChannelMsg, client,
+    client,
     keys::{PublicKeyOrCertificate, agent::client::AgentClient},
 };
-use std::{env, io::Write, sync::Arc};
+use std::{env, sync::Arc, time::Duration};
+use util::connection::Connection;
+use util::protocol::{Message, PROTOCOL_VERSION};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -60,26 +62,24 @@ async fn main() -> anyhow::Result<()> {
 
     println!("Connceted to server ({domain}) via ssh");
 
-    // 4. Open a channel and run a command
-    let mut channel = ssh_session.channel_open_session().await?;
-    channel.exec(true, "uptime").await?;
+    let channel = ssh_session.channel_open_session().await?;
+    let Connection { tx, mut rx } = Connection::spawn(channel.into_stream());
 
-    // 5. Read the output from the remote command
-    let mut stdout = std::io::stdout();
-    let mut exit_status = None;
-    while let Some(msg) = channel.wait().await {
-        match msg {
-            ChannelMsg::Data { data } => {
-                stdout.write_all(&data)?;
-                stdout.flush()?;
+    loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                let Some(msg) = msg else { break };
+                println!("Server says: {msg:?}");
+                if let Message::Hello { version } = msg
+                    && version != PROTOCOL_VERSION
+                {
+                    anyhow::bail!("Protocol mismatch: server {version}, client {PROTOCOL_VERSION}");
+                }
             }
-            ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
-            _ => {}
         }
     }
 
-    // 6. Wait for the channel to close
-    println!("Exit status: {exit_status:?}");
+    println!("Server disconnected");
 
     Ok(())
 }
