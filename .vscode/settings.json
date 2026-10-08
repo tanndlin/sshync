@@ -1,0 +1,30 @@
+{
+    "restoreTerminals.terminals": [
+        {
+            "splitTerminals": [
+                {
+                    "name": "Clippy",
+                    "commands": [
+                        "$env:CARGO_TARGET_DIR = \"target/bacon-run\"; bacon clippy"
+                    ]
+                },
+                {
+                    "name": "Test",
+                    "commands": [
+                        "$env:CARGO_TARGET_DIR = \"target/bacon-test\"; bacon test"
+                    ]
+                }
+            ],
+        },
+        {
+            "splitTerminals": [
+                {
+                    "name": "Git",
+                    "commands": [
+                        "git status",
+                    ]
+                }
+            ]
+        }
+    ],
+}
