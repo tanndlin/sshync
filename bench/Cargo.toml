@@ -1,0 +1,13 @@
+[package]
+name = "bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+util = { path = "../util" }
+walkdir = "2.5.0"
+
+[[bench]]
+name = "sync"
+harness = false

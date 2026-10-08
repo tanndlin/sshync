@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["client", "server","util"]
+members = ["bench", "client", "server", "util"]
 
 [workspace.lints.clippy]
 must_use_candidate = "allow"
