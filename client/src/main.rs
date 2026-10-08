@@ -29,6 +29,8 @@ struct Args {
 #[derive(Default)]
 struct SyncState {
     hashes: HashMap<String, Option<Vec<[u8; 20]>>>,
+    pending: usize,
+    server_done: bool,
 }
 
 struct Client;
@@ -80,6 +82,14 @@ async fn main() -> anyhow::Result<()> {
 
     let channel = ssh_session.channel_open_session().await?;
     let Connection { tx, mut rx } = Connection::spawn(channel.into_stream());
+    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(msg) = req_rx.recv().await {
+            if tx.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
     let mut state = SyncState::default();
 
     loop {
@@ -97,9 +107,18 @@ async fn main() -> anyhow::Result<()> {
                     Message::Hello { .. } => None,
                     Message::Have(have) => handle_have(&mut state,have),
                     Message::Request(_) => None,
-                    Message::File(file) => {handle_file(file); None},
+                    Message::File(file) => {handle_file(file); state.pending -= 1; None},
+                    Message::Done => {state.server_done = true; None},
                 } {
-                    let _ = tx.send(res).await;
+                    let _ = req_tx.send(res);
+                }
+
+                if state.server_done && state.pending == 0 {
+                    println!("Sync complete");
+                    ssh_session
+                        .disconnect(russh::Disconnect::ByApplication, "", "en")
+                        .await?;
+                    return Ok(());
                 }
             }
         }
@@ -154,6 +173,7 @@ fn handle_have(state: &mut SyncState, have: Have) -> Option<Message> {
     if local_hash.is_some() {
         println!("Chunk hash mismatch for: {path} ({start}..{end})");
     }
+    state.pending += 1;
     Some(Message::Request(Request::new(path, start, end)))
 }
 

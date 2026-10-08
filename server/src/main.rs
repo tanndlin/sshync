@@ -79,6 +79,8 @@ async fn handle_client(channel: Channel<server::Msg>) {
                 }
             }
         }
+
+        let _ = have_tx.blocking_send(Message::Done);
     });
 
     println!("Client connected... server listening");
@@ -92,7 +94,7 @@ async fn handle_client(channel: Channel<server::Msg>) {
                 }
             }
 
-            Message::Hello { .. } | Message::Have(_) | Message::File(_) => {}
+            Message::Hello { .. } | Message::Have(_) | Message::File(_) | Message::Done => {}
         }
     }
 

@@ -17,4 +17,5 @@ pub enum Message {
     Have(Have),
     Request(Request),
     File(File),
+    Done,
 }
