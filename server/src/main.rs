@@ -83,13 +83,22 @@ async fn handle_client(channel: Channel<server::Msg>) {
         let _ = have_tx.blocking_send(Message::Done);
     });
 
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(req) = req_rx.recv().await {
+            if send_chunk(&tx, req).await.is_err() {
+                break;
+            }
+        }
+    });
+
     println!("Client connected... server listening");
 
     while let Some(msg) = rx.recv().await {
         println!("Client says: {msg:?}");
         match msg {
             Message::Request(req) => {
-                if send_chunk(&tx, req).await.is_err() {
+                if req_tx.send(req).is_err() {
                     break;
                 }
             }
