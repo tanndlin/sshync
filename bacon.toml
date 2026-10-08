@@ -1,0 +1,22 @@
+# bacon server
+[jobs.server]
+command = ["cargo", "run", "--color", "always", "-p", "server"]
+workdir = "test-data/server"
+default_watch = false
+watch = ["server/src", "util/src", "Cargo.toml", "server/Cargo.toml", "util/Cargo.toml"]
+need_stdout = true
+allow_warnings = true
+background = false
+on_change_strategy = "kill_then_restart"
+
+# bacon client -- user@host
+# Extra args after `--` are appended to the command, so they land after cargo's own `--`
+[jobs.client]
+command = ["cargo", "run", "--color", "always", "-p", "client", "--"]
+workdir = "test-data/client"
+default_watch = false
+watch = ["client/src", "util/src", "Cargo.toml", "client/Cargo.toml", "util/Cargo.toml"]
+need_stdout = true
+allow_warnings = true
+background = false
+on_change_strategy = "kill_then_restart"
