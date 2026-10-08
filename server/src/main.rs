@@ -1,5 +1,4 @@
 use std::env;
-use std::io::Read;
 use std::sync::Arc;
 
 use russh::Channel;
@@ -74,7 +73,6 @@ async fn handle_client(channel: Channel<server::Msg>) {
             .to_string_lossy()
             .replace('\\', "/");
 
-        dbg!(&rel);
         let have_msg = Message::Have(Have::new(rel, hash));
         let _ = tx.send(have_msg).await;
     }
