@@ -114,6 +114,9 @@ fn handle_have(have: Have) -> Option<Message> {
     let Have { path, hash } = have;
 
     let should_request = !std::path::Path::new(&path).is_file() || file_hash(&path) != hash;
+    if std::path::Path::new(&path).is_file() && file_hash(&path) != hash {
+        println!("File hash mismatch for: {path}");
+    }
 
     should_request.then_some(Message::Request(Request::new(path)))
 }
