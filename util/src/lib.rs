@@ -4,8 +4,8 @@ use std::{
     path::Path,
 };
 
+use gxhash::gxhash128;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
-use sha1::{Digest, Sha1};
 
 pub mod connection;
 pub mod protocol;
@@ -50,7 +50,7 @@ pub fn get_hashes(
                     file_size,
                     start: range.start,
                     end: range.end,
-                    hash: Sha1::digest(&buf).into(),
+                    hash: gxhash128(&buf, 0),
                     done: range.end == file_size,
                 })
             },

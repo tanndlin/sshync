@@ -28,7 +28,7 @@ struct Args {
 
 #[derive(Default)]
 struct SyncState {
-    hashes: HashMap<String, Option<Vec<[u8; 20]>>>,
+    hashes: HashMap<String, Option<Vec<u128>>>,
     pending: usize,
     server_done: bool,
 }

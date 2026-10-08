@@ -10,7 +10,7 @@ pub struct Have {
     pub file_size: u64,
     pub start: u64,
     pub end: u64,
-    pub hash: [u8; 20],
+    pub hash: u128,
     pub done: bool,
 }
 
@@ -20,7 +20,7 @@ impl Have {
         file_size: u64,
         start: u64,
         end: u64,
-        hash: [u8; 20],
+        hash: u128,
         done: bool,
     ) -> Self {
         Self {
@@ -36,12 +36,11 @@ impl Have {
 
 impl fmt::Debug for Have {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hash: String = self.hash.iter().map(|b| format!("{b:02x}")).collect();
         f.debug_struct("Have")
             .field("path", &self.path)
             .field("file_size", &self.file_size)
             .field("range", &(self.start..self.end))
-            .field("hash", &format_args!("{hash}"))
+            .field("hash", &format_args!("{:032x}", self.hash))
             .field("done", &self.done)
             .finish()
     }
