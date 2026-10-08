@@ -6,6 +6,7 @@ use std::io::SeekFrom;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc;
 
+use rayon::iter::{ParallelBridge, ParallelIterator};
 use russh::Channel;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Config, Handler, Server, Session};
@@ -67,18 +68,18 @@ async fn handle_client(channel: Channel<server::Msg>) {
     tokio::task::spawn_blocking(move || {
         let root = env::current_dir().unwrap();
 
-        for file in WalkDir::new(&root)
+        let _ = WalkDir::new(&root)
             .into_iter()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_file())
             .map(|e| e.into_path())
-        {
-            for have_msg in get_hashes(file).unwrap().unwrap() {
-                if have_tx.blocking_send(have_msg.into()).is_err() {
-                    break;
-                }
-            }
-        }
+            .par_bridge()
+            .try_for_each(|file| {
+                get_hashes(file)
+                    .unwrap()
+                    .unwrap()
+                    .try_for_each(|have_msg| have_tx.blocking_send(have_msg.into()))
+            });
 
         let _ = have_tx.blocking_send(Message::Done);
     });

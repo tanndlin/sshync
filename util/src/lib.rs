@@ -1,5 +1,10 @@
-use std::{env, io::Read, path::Path};
+use std::{
+    env,
+    io::{Read, Seek, SeekFrom},
+    path::Path,
+};
 
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use sha1::{Digest, Sha1};
 
 pub mod connection;
@@ -27,22 +32,32 @@ pub fn get_hashes(
     let file_size = std::fs::metadata(absolute_path)
         .map_err(|_| format!("Couldn't open file metadata: {path}"))?
         .len();
-    let mut file =
-        std::fs::File::open(absolute_path).map_err(|_| format!("Failed to open file: {path}"))?;
+    let ranges: Vec<_> = chunk_ranges(file_size).collect();
+    let haves: Vec<Have> = ranges
+        .into_par_iter()
+        .map_init(
+            || std::fs::File::open(absolute_path),
+            |file, range| {
+                let file = file
+                    .as_mut()
+                    .map_err(|_| format!("Failed to open file: {path}"))?;
+                let mut buf = vec![0u8; (range.end - range.start) as usize];
+                file.seek(SeekFrom::Start(range.start))
+                    .and_then(|_| file.read_exact(&mut buf))
+                    .map_err(|_| format!("Failed to read file: {path}"))?;
+                Ok(Have {
+                    path: path.clone(),
+                    file_size,
+                    start: range.start,
+                    end: range.end,
+                    hash: Sha1::digest(&buf).into(),
+                    done: range.end == file_size,
+                })
+            },
+        )
+        .collect::<Result<_, String>>()?;
 
-    Ok(Some(chunk_ranges(file_size).map(move |range| {
-        let mut buf = vec![0u8; (range.end - range.start) as usize];
-        file.read_exact(&mut buf).unwrap();
-        let hash = Sha1::digest(&buf).into();
-        Have {
-            path: path.clone(),
-            file_size,
-            start: range.start,
-            end: range.end,
-            hash,
-            done: range.end == file_size,
-        }
-    })))
+    Ok(Some(haves.into_iter()))
 }
 
 pub fn chunk_ranges(file_size: u64) -> impl Iterator<Item = std::ops::Range<u64>> {

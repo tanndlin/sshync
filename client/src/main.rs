@@ -59,7 +59,10 @@ async fn main() -> anyhow::Result<()> {
     let config = Arc::new(client::Config::default());
     let mut ssh_session = client::connect(config, (domain, 2222), Client).await?;
 
+    #[cfg(windows)]
     let mut agent = AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await?;
+    #[cfg(unix)]
+    let mut agent = AgentClient::connect_env().await?;
     let hash_alg = ssh_session.best_supported_rsa_hash().await?.flatten();
 
     let mut is_authed = false;
