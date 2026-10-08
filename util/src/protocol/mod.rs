@@ -1,6 +1,8 @@
 mod have;
+mod request;
 
 pub use have::Have;
+pub use request::Request;
 
 use serde::{Deserialize, Serialize};
 
@@ -11,4 +13,5 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub enum Message {
     Hello { version: u32 },
     Have(Have),
+    Request(Request),
 }

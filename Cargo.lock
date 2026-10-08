@@ -1631,7 +1631,6 @@ version = "0.1.0"
 dependencies = [
  "rand",
  "russh",
- "sha1",
  "tokio",
  "util",
  "walkdir",
@@ -1943,6 +1942,7 @@ dependencies = [
  "futures",
  "postcard",
  "serde",
+ "sha1",
  "tokio",
  "tokio-util",
 ]

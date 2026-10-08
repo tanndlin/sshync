@@ -4,9 +4,15 @@ use russh::{
     client,
     keys::{PublicKeyOrCertificate, agent::client::AgentClient},
 };
-use std::{env, sync::Arc, time::Duration};
-use util::connection::Connection;
-use util::protocol::{Message, PROTOCOL_VERSION};
+use std::{env, sync::Arc};
+use util::{
+    connection::Connection,
+    protocol::{Have, Request},
+};
+use util::{
+    file_hash,
+    protocol::{Message, PROTOCOL_VERSION},
+};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -75,6 +81,14 @@ async fn main() -> anyhow::Result<()> {
                 {
                     anyhow::bail!("Protocol mismatch: server {version}, client {PROTOCOL_VERSION}");
                 }
+
+                if let Some(res) = match msg {
+                    Message::Hello { .. } => None,
+                    Message::Have(have) => handle_have(have),
+                    Message::Request(_) => None,
+                } {
+                    let _ = tx.send(res).await;
+                }
             }
         }
     }
@@ -93,4 +107,18 @@ fn validate_ssh_connection_string(s: &str) -> Result<String, String> {
     } else {
         Err("The string must be an ssh connection string: ie: user@domain".to_string())
     }
+}
+
+fn handle_have(have: Have) -> Option<Message> {
+    let Have { path, hash } = have;
+
+    let should_request = match std::fs::exists(&path) {
+        Ok(true) => {
+            let current_hash = file_hash(&path);
+            current_hash != hash
+        }
+        Err(_) | Ok(false) => true,
+    };
+
+    should_request.then_some(Message::Request(Request::new(path)))
 }

@@ -1,13 +1,11 @@
 use std::env;
-use std::io::Read;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use russh::Channel;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Config, Handler, Server, Session};
-use sha1::{Digest, Sha1};
 use util::connection::Connection;
+use util::file_hash;
 use util::protocol::{Have, Message, PROTOCOL_VERSION};
 use walkdir::WalkDir;
 
@@ -83,8 +81,7 @@ async fn handle_client(channel: Channel<server::Msg>) {
     while let Some(msg) = rx.recv().await {
         println!("Client says: {msg:?}");
         let reply = match msg {
-            Message::Hello { .. } => None,
-            Message::Have(_) => None,
+            Message::Hello { .. } | Message::Have(_) | Message::Request(_) => None,
         };
         if let Some(reply) = reply
             && tx.send(reply).await.is_err()
@@ -94,21 +91,6 @@ async fn handle_client(channel: Channel<server::Msg>) {
     }
 
     println!("Client disconnected");
-}
-
-fn file_hash(path: &PathBuf) -> [u8; 20] {
-    let mut f = std::fs::File::open(path).unwrap();
-    let mut hasher = Sha1::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).unwrap();
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-
-    hasher.finalize().into()
 }
 
 #[tokio::main]

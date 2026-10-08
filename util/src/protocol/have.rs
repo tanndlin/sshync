@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Have {
-    path: String,
-    hash: [u8; 20],
+    pub path: String,
+    pub hash: [u8; 20],
 }
 
 impl Have {
