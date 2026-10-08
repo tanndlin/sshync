@@ -4,10 +4,10 @@ use russh::{
     client,
     keys::{PublicKeyOrCertificate, agent::client::AgentClient},
 };
-use std::{env, sync::Arc};
+use std::{env, io::Write, sync::Arc};
 use util::{
     connection::Connection,
-    protocol::{Have, Request},
+    protocol::{File, Have, Request},
 };
 use util::{
     file_hash,
@@ -86,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
                     Message::Hello { .. } => None,
                     Message::Have(have) => handle_have(have),
                     Message::Request(_) => None,
+                    Message::File(file) => {handle_file(file); None},
                 } {
                     let _ = tx.send(res).await;
                 }
@@ -112,13 +113,24 @@ fn validate_ssh_connection_string(s: &str) -> Result<String, String> {
 fn handle_have(have: Have) -> Option<Message> {
     let Have { path, hash } = have;
 
-    let should_request = match std::fs::exists(&path) {
-        Ok(true) => {
-            let current_hash = file_hash(&path);
-            current_hash != hash
-        }
-        Err(_) | Ok(false) => true,
-    };
+    let should_request = !std::path::Path::new(&path).is_file() || file_hash(&path) != hash;
 
     should_request.then_some(Message::Request(Request::new(path)))
+}
+
+fn handle_file(file: File) {
+    let File { path, bytes } = file;
+
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+
+    match std::fs::File::create(path) {
+        Ok(mut f) => {
+            if let Err(e) = f.write_all(&bytes) {
+                eprintln!("Error writing to file: {e}")
+            }
+        }
+        Err(e) => eprintln!("Error opening file: {e}"),
+    }
 }

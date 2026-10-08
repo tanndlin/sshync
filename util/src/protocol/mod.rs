@@ -1,6 +1,8 @@
+mod file;
 mod have;
 mod request;
 
+pub use file::File;
 pub use have::Have;
 pub use request::Request;
 
@@ -14,4 +16,5 @@ pub enum Message {
     Hello { version: u32 },
     Have(Have),
     Request(Request),
+    File(File),
 }

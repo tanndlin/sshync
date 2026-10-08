@@ -1,4 +1,5 @@
 use std::env;
+use std::io::Read;
 use std::sync::Arc;
 
 use russh::Channel;
@@ -6,7 +7,7 @@ use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Config, Handler, Server, Session};
 use util::connection::Connection;
 use util::file_hash;
-use util::protocol::{Have, Message, PROTOCOL_VERSION};
+use util::protocol::{File, Have, Message, PROTOCOL_VERSION, Request};
 use walkdir::WalkDir;
 
 #[derive(Clone)]
@@ -81,7 +82,13 @@ async fn handle_client(channel: Channel<server::Msg>) {
     while let Some(msg) = rx.recv().await {
         println!("Client says: {msg:?}");
         let reply = match msg {
-            Message::Hello { .. } | Message::Have(_) | Message::Request(_) => None,
+            Message::Request(request) => {
+                let Request { path } = request;
+                let bytes = std::fs::read(&path).unwrap();
+                Some(Message::File(File { path, bytes }))
+            }
+
+            Message::Hello { .. } | Message::Have(_) | Message::File(_) => None,
         };
         if let Some(reply) = reply
             && tx.send(reply).await.is_err()

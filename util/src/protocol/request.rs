@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Request {
-    path: String,
+    pub path: String,
 }
 
 impl Request {
