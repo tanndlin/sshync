@@ -364,6 +364,7 @@ dependencies = [
  "anyhow",
  "clap",
  "russh",
+ "sha1",
  "tokio",
  "util",
 ]

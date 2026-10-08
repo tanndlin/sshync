@@ -1,12 +1,17 @@
 use std::env;
 use std::sync::Arc;
 
+use std::io::SeekFrom;
+
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::mpsc;
+
 use russh::Channel;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Config, Handler, Server, Session};
 use util::connection::Connection;
-use util::file_hash;
-use util::protocol::{File, Have, Message, PROTOCOL_VERSION, Request};
+use util::get_hashes;
+use util::protocol::{File, Message, PROTOCOL_VERSION, Request};
 use walkdir::WalkDir;
 
 #[derive(Clone)]
@@ -58,44 +63,55 @@ async fn handle_client(channel: Channel<server::Msg>) {
         })
         .await;
 
-    let root = env::current_dir().unwrap();
+    let have_tx = tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = env::current_dir().unwrap();
 
-    for file in WalkDir::new(&root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .map(|e| e.into_path())
-    {
-        let hash = file_hash(&file);
-        let rel = file
-            .strip_prefix(&root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        for file in WalkDir::new(&root)
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_file())
+            .map(|e| e.into_path())
+        {
+            for have_msg in get_hashes(file).unwrap().unwrap() {
+                if have_tx.blocking_send(have_msg.into()).is_err() {
+                    break;
+                }
+            }
+        }
+    });
 
-        let have_msg = Message::Have(Have::new(rel, hash));
-        let _ = tx.send(have_msg).await;
-    }
+    println!("Client connected... server listening");
 
     while let Some(msg) = rx.recv().await {
         println!("Client says: {msg:?}");
-        let reply = match msg {
-            Message::Request(request) => {
-                let Request { path } = request;
-                let bytes = std::fs::read(&path).unwrap();
-                Some(Message::File(File { path, bytes }))
+        match msg {
+            Message::Request(req) => {
+                if send_chunk(&tx, req).await.is_err() {
+                    break;
+                }
             }
 
-            Message::Hello { .. } | Message::Have(_) | Message::File(_) => None,
-        };
-        if let Some(reply) = reply
-            && tx.send(reply).await.is_err()
-        {
-            break;
+            Message::Hello { .. } | Message::Have(_) | Message::File(_) => {}
         }
     }
 
     println!("Client disconnected");
+}
+
+async fn send_chunk(tx: &mpsc::Sender<Message>, request: Request) -> Result<(), ()> {
+    let Request { path, start, end } = request;
+
+    let mut file = tokio::fs::File::open(&path).await.unwrap();
+    let file_size = file.metadata().await.unwrap().len();
+
+    let mut bytes = vec![0u8; (end - start) as usize];
+    file.seek(SeekFrom::Start(start)).await.unwrap();
+    file.read_exact(&mut bytes).await.unwrap();
+
+    let done = end == file_size;
+    let chunk = File::new(path, bytes, file_size, start, end, done);
+    tx.send(Message::File(chunk)).await.map_err(|_| ())
 }
 
 #[tokio::main]

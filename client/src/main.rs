@@ -4,14 +4,19 @@ use russh::{
     client,
     keys::{PublicKeyOrCertificate, agent::client::AgentClient},
 };
-use std::{env, io::Write, sync::Arc};
-use util::{
-    connection::Connection,
-    protocol::{File, Have, Request},
+
+use std::{
+    collections::HashMap,
+    env,
+    io::{Seek, SeekFrom, Write},
+    path::Path,
+    sync::Arc,
 };
 use util::{
-    file_hash,
-    protocol::{Message, PROTOCOL_VERSION},
+    MAX_FILE_CHUNK_SIZE,
+    connection::Connection,
+    get_hashes,
+    protocol::{File, Have, Message, PROTOCOL_VERSION, Request},
 };
 
 #[derive(Parser, Debug)]
@@ -19,6 +24,11 @@ use util::{
 struct Args {
     #[arg(value_parser = validate_ssh_connection_string)]
     connection_string: String,
+}
+
+#[derive(Default)]
+struct SyncState {
+    hashes: HashMap<String, Option<Vec<[u8; 20]>>>,
 }
 
 struct Client;
@@ -70,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
 
     let channel = ssh_session.channel_open_session().await?;
     let Connection { tx, mut rx } = Connection::spawn(channel.into_stream());
+    let mut state = SyncState::default();
 
     loop {
         tokio::select! {
@@ -84,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
 
                 if let Some(res) = match msg {
                     Message::Hello { .. } => None,
-                    Message::Have(have) => handle_have(have),
+                    Message::Have(have) => handle_have(&mut state,have),
                     Message::Request(_) => None,
                     Message::File(file) => {handle_file(file); None},
                 } {
@@ -110,30 +121,57 @@ fn validate_ssh_connection_string(s: &str) -> Result<String, String> {
     }
 }
 
-fn handle_have(have: Have) -> Option<Message> {
-    let Have { path, hash } = have;
+fn handle_have(state: &mut SyncState, have: Have) -> Option<Message> {
+    let Have {
+        path,
+        file_size,
+        start,
+        end,
+        hash,
+        done,
+    } = have;
 
-    let should_request = !std::path::Path::new(&path).is_file() || file_hash(&path) != hash;
-    if std::path::Path::new(&path).is_file() && file_hash(&path) != hash {
-        println!("File hash mismatch for: {path}");
+    if done
+        && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path)
+        && file.metadata().is_ok_and(|m| m.len() != file_size)
+    {
+        file.set_len(file_size).unwrap();
     }
 
-    should_request.then_some(Message::Request(Request::new(path)))
+    let hashes = state.hashes.entry(path.clone()).or_insert_with(|| {
+        let absolute_path = env::current_dir().unwrap().join(&path);
+        get_hashes(absolute_path)
+            .unwrap()
+            .map(|haves| haves.map(|have| have.hash).collect())
+    });
+
+    let index = (start / MAX_FILE_CHUNK_SIZE) as usize;
+    let local_hash = hashes.as_ref().and_then(|hashes| hashes.get(index));
+    if local_hash == Some(&hash) {
+        return None;
+    }
+
+    if local_hash.is_some() {
+        println!("Chunk hash mismatch for: {path} ({start}..{end})");
+    }
+    Some(Message::Request(Request::new(path, start, end)))
 }
 
 fn handle_file(file: File) {
-    let File { path, bytes } = file;
+    let File {
+        path, start, bytes, ..
+    } = file;
 
-    if let Some(parent) = std::path::Path::new(&path).parent() {
+    if let Some(parent) = Path::new(&path).parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
 
-    match std::fs::File::create(path) {
-        Ok(mut f) => {
-            if let Err(e) = f.write_all(&bytes) {
-                eprintln!("Error writing to file: {e}")
-            }
-        }
-        Err(e) => eprintln!("Error opening file: {e}"),
-    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .unwrap();
+    file.seek(SeekFrom::Start(start)).unwrap();
+    file.write_all(&bytes).unwrap();
 }
