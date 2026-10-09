@@ -9,3 +9,9 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 
 pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
