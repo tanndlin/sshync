@@ -9,6 +9,7 @@ pub struct File {
     pub file_size: u64,
     pub start: u64,
     pub end: u64,
+    #[serde(with = "serde_bytes")]
     pub bytes: Vec<u8>,
     pub done: bool,
 }
