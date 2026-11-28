@@ -1985,7 +1985,6 @@ dependencies = [
  "futures",
  "gxhash",
  "postcard",
- "rayon",
  "serde",
  "serde_bytes",
  "tokio",

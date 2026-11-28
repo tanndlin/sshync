@@ -1,11 +1,6 @@
-use std::{
-    env,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-};
+use std::{env, fs::File, io::ErrorKind, io::Read, path::Path};
 
 use gxhash::gxhash128;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 pub mod connection;
 pub mod protocol;
@@ -16,12 +11,8 @@ pub const MAX_FILE_CHUNK_SIZE: u64 = 1024 * 1024; // 1MB
 
 pub fn get_hashes(
     absolute_path: impl AsRef<Path>,
-) -> Result<Option<impl Iterator<Item = Have>>, String> {
+) -> Result<Option<impl Iterator<Item = Result<Have, String>>>, String> {
     let absolute_path = absolute_path.as_ref();
-    if !std::fs::exists(absolute_path).unwrap() {
-        return Ok(None);
-    }
-
     let root = env::current_dir().unwrap();
     let path = absolute_path
         .strip_prefix(&root)
@@ -29,35 +20,32 @@ pub fn get_hashes(
         .to_string_lossy()
         .replace('\\', "/");
 
-    let file_size = std::fs::metadata(absolute_path)
+    let mut file = match File::open(absolute_path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(format!("Failed to open file: {path}")),
+    };
+    let file_size = file
+        .metadata()
         .map_err(|_| format!("Couldn't open file metadata: {path}"))?
         .len();
-    let ranges: Vec<_> = chunk_ranges(file_size).collect();
-    let haves: Vec<Have> = ranges
-        .into_par_iter()
-        .map_init(
-            || std::fs::File::open(absolute_path),
-            |file, range| {
-                let file = file
-                    .as_mut()
-                    .map_err(|_| format!("Failed to open file: {path}"))?;
-                let mut buf = vec![0u8; (range.end - range.start) as usize];
-                file.seek(SeekFrom::Start(range.start))
-                    .and_then(|_| file.read_exact(&mut buf))
-                    .map_err(|_| format!("Failed to read file: {path}"))?;
-                Ok(Have {
-                    path: path.clone(),
-                    file_size,
-                    start: range.start,
-                    end: range.end,
-                    hash: gxhash128(&buf, 0),
-                    done: range.end == file_size,
-                })
-            },
-        )
-        .collect::<Result<_, String>>()?;
 
-    Ok(Some(haves.into_iter()))
+    let mut buf = vec![0u8; MAX_FILE_CHUNK_SIZE.min(file_size) as usize];
+    let haves = chunk_ranges(file_size).map(move |range| {
+        let chunk = &mut buf[..(range.end - range.start) as usize];
+        file.read_exact(chunk)
+            .map_err(|_| format!("Failed to read file: {path}"))?;
+        Ok(Have {
+            path: path.clone(),
+            file_size,
+            start: range.start,
+            end: range.end,
+            hash: gxhash128(chunk, 0),
+            done: range.end == file_size,
+        })
+    });
+
+    Ok(Some(haves))
 }
 
 pub fn chunk_ranges(file_size: u64) -> impl Iterator<Item = std::ops::Range<u64>> {

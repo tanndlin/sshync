@@ -166,7 +166,7 @@ fn handle_have(state: &mut SyncState, have: Have) -> Option<Message> {
         let absolute_path = env::current_dir().unwrap().join(&path);
         get_hashes(absolute_path)
             .unwrap()
-            .map(|haves| haves.map(|have| have.hash).collect())
+            .map(|haves| haves.map(|have| have.unwrap().hash).collect())
     });
 
     let index = (start / MAX_FILE_CHUNK_SIZE) as usize;

@@ -78,7 +78,7 @@ async fn handle_client(channel: Channel<server::Msg>) {
                 get_hashes(file)
                     .unwrap()
                     .unwrap()
-                    .try_for_each(|have_msg| have_tx.blocking_send(have_msg.into()))
+                    .try_for_each(|have| have_tx.blocking_send(have.unwrap().into()))
             });
 
         let _ = have_tx.blocking_send(Message::Done);
