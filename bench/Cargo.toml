@@ -11,3 +11,6 @@ walkdir = "2.5.0"
 [[bench]]
 name = "sync"
 harness = false
+
+[lints]
+workspace = true

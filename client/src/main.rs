@@ -38,22 +38,22 @@ struct Client;
 impl client::Handler for Client {
     type Error = russh::Error;
 
-    async fn check_server_key(
+    fn check_server_key(
         &mut self,
         _server_public_key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> impl Future<Output = Result<bool, Self::Error>> {
+        std::future::ready(Ok(true))
     }
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let path = env::current_dir()?;
-    println!("Running in: {path:?}");
+    println!("Running in: {}", path.display());
 
     let Args { connection_string } = Args::parse();
     let (user, domain) = connection_string
-        .split_once("@")
+        .split_once('@')
         .context("Failed to parse args")?;
 
     let config = Arc::new(client::Config {
@@ -110,9 +110,8 @@ async fn main() -> anyhow::Result<()> {
                 }
 
                 if let Some(res) = match msg {
-                    Message::Hello { .. } => None,
                     Message::Have(have) => handle_have(&mut state,have),
-                    Message::Request(_) => None,
+                    Message::Hello { .. } | Message::Request(_) => None,
                     Message::File(file) => {handle_file(file); state.pending -= 1; None},
                     Message::Done => {state.server_done = true; None},
                 } {
@@ -136,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn validate_ssh_connection_string(s: &str) -> Result<String, String> {
-    if let Some((user, domain)) = s.split_once("@")
+    if let Some((user, domain)) = s.split_once('@')
         && !user.is_empty()
         && !domain.is_empty()
     {

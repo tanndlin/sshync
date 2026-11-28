@@ -31,13 +31,13 @@ struct ClientSession;
 impl Handler for ClientSession {
     type Error = russh::Error;
 
-    async fn auth_publickey(
+    fn auth_publickey(
         &mut self,
         _user: &str,
         _public_key: &PublicKey,
-    ) -> Result<Auth, Self::Error> {
+    ) -> impl Future<Output = Result<Auth, Self::Error>> {
         // In production, verify against `authorized_keys`
-        Ok(Auth::Accept)
+        std::future::ready(Ok(Auth::Accept))
     }
 
     // The client opens one long-lived session channel; hand it off to a task
@@ -70,9 +70,9 @@ async fn handle_client(channel: Channel<server::Msg>) {
 
         let _ = WalkDir::new(&root)
             .into_iter()
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .filter(|e| e.file_type().is_file())
-            .map(|e| e.into_path())
+            .map(walkdir::DirEntry::into_path)
             .par_bridge()
             .try_for_each(|file| {
                 get_hashes(file)
