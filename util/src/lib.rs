@@ -1,4 +1,10 @@
-use std::{env, fs::File, io::ErrorKind, io::Read, path::Path};
+use std::{
+    env,
+    fs::{File, Metadata},
+    io::{ErrorKind, Read},
+    path::Path,
+    time::UNIX_EPOCH,
+};
 
 use gxhash::gxhash128;
 
@@ -13,12 +19,7 @@ pub fn get_hashes(
     absolute_path: impl AsRef<Path>,
 ) -> Result<Option<impl Iterator<Item = Result<Have, String>>>, String> {
     let absolute_path = absolute_path.as_ref();
-    let root = env::current_dir().unwrap();
-    let path = absolute_path
-        .strip_prefix(&root)
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "/");
+    let path = relative_path(absolute_path);
 
     let mut file = match File::open(absolute_path) {
         Ok(file) => file,
@@ -46,6 +47,23 @@ pub fn get_hashes(
     });
 
     Ok(Some(haves))
+}
+
+pub fn relative_path(absolute_path: &Path) -> String {
+    let root = env::current_dir().unwrap();
+    absolute_path
+        .strip_prefix(&root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+pub fn mtime_secs(metadata: &Metadata) -> u64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_secs())
 }
 
 pub fn chunk_ranges(file_size: u64) -> impl Iterator<Item = std::ops::Range<u64>> {

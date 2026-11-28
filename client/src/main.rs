@@ -11,12 +11,13 @@ use std::{
     io::{Seek, SeekFrom, Write},
     path::Path,
     sync::Arc,
+    time::{Duration, UNIX_EPOCH},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 use util::{
     MAX_FILE_CHUNK_SIZE,
     connection::Connection,
-    get_hashes,
+    get_hashes, mtime_secs,
     protocol::{File, Have, Message, PROTOCOL_VERSION, Request},
 };
 
@@ -25,6 +26,19 @@ use util::{
 struct Args {
     #[arg(value_parser = validate_ssh_connection_string)]
     connection_string: String,
+
+    #[arg(
+        long,
+        help = "Compare chunk hashes even when size and modification time match"
+    )]
+    checksum: bool,
+}
+
+struct Pending {
+    mtime: u64,
+    whole: bool,
+    expected: Option<usize>,
+    received: usize,
 }
 
 struct Client;
@@ -45,7 +59,10 @@ async fn main() -> anyhow::Result<()> {
     let path = env::current_dir()?;
     println!("Running in: {}", path.display());
 
-    let Args { connection_string } = Args::parse();
+    let Args {
+        connection_string,
+        checksum,
+    } = Args::parse();
     let (user, domain) = connection_string
         .split_once('@')
         .context("Failed to parse args")?;
@@ -92,11 +109,12 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let (have_tx, have_rx) = mpsc::unbounded_channel();
-    let (total_tx, mut total_rx) = oneshot::channel();
-    tokio::task::spawn_blocking(move || check_haves(have_rx, &req_tx, total_tx));
+    let (hashed_tx, mut hashed_rx) = mpsc::unbounded_channel();
+    let worker_req_tx = req_tx.clone();
+    tokio::task::spawn_blocking(move || check_haves(have_rx, &worker_req_tx, &hashed_tx));
 
-    let mut requested = None;
-    let mut received = 0;
+    let mut pending = HashMap::new();
+    let mut server_done = false;
 
     loop {
         tokio::select! {
@@ -107,22 +125,31 @@ async fn main() -> anyhow::Result<()> {
                     Message::Hello { version } if version != PROTOCOL_VERSION => {
                         anyhow::bail!("Protocol mismatch: server {version}, client {PROTOCOL_VERSION}");
                     }
-                    Message::Have(_) | Message::Done => {
-                        let _ = have_tx.send(msg);
+                    Message::Meta { path, size, mtime } => {
+                        if let Some(request) = check_meta(&mut pending, path, size, mtime, checksum) {
+                            let _ = req_tx.send(request);
+                        }
                     }
-                    Message::File(file) => {
-                        handle_file(file);
-                        received += 1;
+                    Message::Have(have) => {
+                        let _ = have_tx.send(have);
                     }
-                    Message::Hello { .. } | Message::Request(_) => {}
+                    Message::File(file) => on_file(&mut pending, file)?,
+                    Message::Done => server_done = true,
+                    Message::Hello { .. }
+                    | Message::Fetch { .. }
+                    | Message::Compare { .. }
+                    | Message::Request(_) => {}
                 }
             }
-            total = &mut total_rx, if requested.is_none() => {
-                requested = Some(total?);
+            Some((path, requested)) = hashed_rx.recv() => {
+                if let Some(entry) = pending.get_mut(&path) {
+                    entry.expected = Some(requested);
+                }
+                finish_if_complete(&mut pending, &path, None)?;
             }
         }
 
-        if requested == Some(received) {
+        if server_done && pending.is_empty() {
             println!("Sync complete");
             ssh_session
                 .disconnect(russh::Disconnect::ByApplication, "", "en")
@@ -147,27 +174,98 @@ fn validate_ssh_connection_string(s: &str) -> Result<String, String> {
     }
 }
 
+fn check_meta(
+    pending: &mut HashMap<String, Pending>,
+    path: String,
+    size: u64,
+    mtime: u64,
+    checksum: bool,
+) -> Option<Message> {
+    let local = std::fs::metadata(&path).ok();
+    if !checksum
+        && local
+            .as_ref()
+            .is_some_and(|m| m.len() == size && mtime_secs(m) == mtime)
+    {
+        return None;
+    }
+
+    let whole = local.is_none();
+    pending.insert(
+        path.clone(),
+        Pending {
+            mtime,
+            whole,
+            expected: None,
+            received: 0,
+        },
+    );
+
+    Some(if whole {
+        Message::Fetch { path }
+    } else {
+        Message::Compare { path }
+    })
+}
+
+fn on_file(pending: &mut HashMap<String, Pending>, file: File) -> anyhow::Result<()> {
+    let path = file.path.clone();
+    let done = file.done;
+    let written = handle_file(file);
+    if let Some(entry) = pending.get_mut(&path) {
+        entry.received += 1;
+        if entry.whole && done {
+            entry.expected = Some(entry.received);
+        }
+    }
+    finish_if_complete(pending, &path, Some(&written))
+}
+
+fn finish_if_complete(
+    pending: &mut HashMap<String, Pending>,
+    path: &str,
+    open_file: Option<&std::fs::File>,
+) -> anyhow::Result<()> {
+    let Some(entry) = pending.get(path) else {
+        return Ok(());
+    };
+    if entry.expected != Some(entry.received) {
+        return Ok(());
+    }
+
+    let mtime = UNIX_EPOCH + Duration::from_secs(entry.mtime);
+    pending.remove(path);
+    match open_file {
+        Some(file) => file.set_modified(mtime)?,
+        None => std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)?
+            .set_modified(mtime)?,
+    }
+    Ok(())
+}
+
 fn check_haves(
-    mut haves: mpsc::UnboundedReceiver<Message>,
+    mut haves: mpsc::UnboundedReceiver<Have>,
     requests: &mpsc::UnboundedSender<Message>,
-    total: oneshot::Sender<usize>,
+    finished: &mpsc::UnboundedSender<(String, usize)>,
 ) {
     let mut hashes = HashMap::new();
-    let mut requested = 0;
+    let mut requested: HashMap<String, usize> = HashMap::new();
 
-    while let Some(msg) = haves.blocking_recv() {
-        match msg {
-            Message::Have(have) => {
-                if let Some(request) = check_have(&mut hashes, have) {
-                    requested += 1;
-                    let _ = requests.send(request);
-                }
-            }
-            Message::Done => {
-                let _ = total.send(requested);
-                return;
-            }
-            Message::Hello { .. } | Message::Request(_) | Message::File(_) => {}
+    while let Some(have) = haves.blocking_recv() {
+        let path = have.path.clone();
+        let done = have.done;
+        let count = requested.entry(path.clone()).or_default();
+        if let Some(request) = check_have(&mut hashes, have) {
+            *count += 1;
+            let _ = requests.send(request);
+        }
+
+        if done {
+            hashes.remove(&path);
+            let count = requested.remove(&path).unwrap_or_default();
+            let _ = finished.send((path, count));
         }
     }
 }
@@ -208,7 +306,7 @@ fn check_have(hashes: &mut HashMap<String, Option<Vec<u128>>>, have: Have) -> Op
     Some(Message::Request(Request::new(path, start, end)))
 }
 
-fn handle_file(file: File) {
+fn handle_file(file: File) -> std::fs::File {
     let File {
         path, start, bytes, ..
     } = file;
@@ -225,4 +323,5 @@ fn handle_file(file: File) {
         .unwrap();
     file.seek(SeekFrom::Start(start)).unwrap();
     file.write_all(&bytes).unwrap();
+    file
 }
