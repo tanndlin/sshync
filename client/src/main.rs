@@ -56,7 +56,10 @@ async fn main() -> anyhow::Result<()> {
         .split_once("@")
         .context("Failed to parse args")?;
 
-    let config = Arc::new(client::Config::default());
+    let config = Arc::new(client::Config {
+        nodelay: true,
+        ..Default::default()
+    });
     let mut ssh_session = client::connect(config, (domain, 2222), Client).await?;
 
     #[cfg(windows)]

@@ -131,6 +131,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Rsa { hash: None })?;
     let config = Config {
         keys: vec![key],
+        nodelay: true,
         ..Default::default()
     };
     let config = Arc::new(config);
