@@ -12,6 +12,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
+use tokio::sync::{mpsc, oneshot};
 use util::{
     MAX_FILE_CHUNK_SIZE,
     connection::Connection,
@@ -24,13 +25,6 @@ use util::{
 struct Args {
     #[arg(value_parser = validate_ssh_connection_string)]
     connection_string: String,
-}
-
-#[derive(Default)]
-struct SyncState {
-    hashes: HashMap<String, Option<Vec<u128>>>,
-    pending: usize,
-    server_done: bool,
 }
 
 struct Client;
@@ -88,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
 
     let channel = ssh_session.channel_open_session().await?;
     let Connection { tx, mut rx } = Connection::spawn(channel.into_stream());
-    let (req_tx, mut req_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (req_tx, mut req_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(msg) = req_rx.recv().await {
             if tx.send(msg).await.is_err() {
@@ -96,36 +90,44 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
-    let mut state = SyncState::default();
+
+    let (have_tx, have_rx) = mpsc::unbounded_channel();
+    let (total_tx, mut total_rx) = oneshot::channel();
+    tokio::task::spawn_blocking(move || check_haves(have_rx, &req_tx, total_tx));
+
+    let mut requested = None;
+    let mut received = 0;
 
     loop {
         tokio::select! {
             msg = rx.recv() => {
                 let Some(msg) = msg else { break };
                 println!("Server says: {msg:?}");
-                if let Message::Hello { version } = msg
-                    && version != PROTOCOL_VERSION
-                {
-                    anyhow::bail!("Protocol mismatch: server {version}, client {PROTOCOL_VERSION}");
-                }
-
-                if let Some(res) = match msg {
-                    Message::Have(have) => handle_have(&mut state,have),
-                    Message::Hello { .. } | Message::Request(_) => None,
-                    Message::File(file) => {handle_file(file); state.pending -= 1; None},
-                    Message::Done => {state.server_done = true; None},
-                } {
-                    let _ = req_tx.send(res);
-                }
-
-                if state.server_done && state.pending == 0 {
-                    println!("Sync complete");
-                    ssh_session
-                        .disconnect(russh::Disconnect::ByApplication, "", "en")
-                        .await?;
-                    return Ok(());
+                match msg {
+                    Message::Hello { version } if version != PROTOCOL_VERSION => {
+                        anyhow::bail!("Protocol mismatch: server {version}, client {PROTOCOL_VERSION}");
+                    }
+                    Message::Have(_) | Message::Done => {
+                        let _ = have_tx.send(msg);
+                    }
+                    Message::File(file) => {
+                        handle_file(file);
+                        received += 1;
+                    }
+                    Message::Hello { .. } | Message::Request(_) => {}
                 }
             }
+            total = &mut total_rx, if requested.is_none() => {
+                requested = Some(total?);
+            }
+        }
+
+        if requested == Some(received) {
+            println!("Sync complete");
+            ssh_session
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await?;
+            return Ok(());
         }
     }
 
@@ -145,7 +147,32 @@ fn validate_ssh_connection_string(s: &str) -> Result<String, String> {
     }
 }
 
-fn handle_have(state: &mut SyncState, have: Have) -> Option<Message> {
+fn check_haves(
+    mut haves: mpsc::UnboundedReceiver<Message>,
+    requests: &mpsc::UnboundedSender<Message>,
+    total: oneshot::Sender<usize>,
+) {
+    let mut hashes = HashMap::new();
+    let mut requested = 0;
+
+    while let Some(msg) = haves.blocking_recv() {
+        match msg {
+            Message::Have(have) => {
+                if let Some(request) = check_have(&mut hashes, have) {
+                    requested += 1;
+                    let _ = requests.send(request);
+                }
+            }
+            Message::Done => {
+                let _ = total.send(requested);
+                return;
+            }
+            Message::Hello { .. } | Message::Request(_) | Message::File(_) => {}
+        }
+    }
+}
+
+fn check_have(hashes: &mut HashMap<String, Option<Vec<u128>>>, have: Have) -> Option<Message> {
     let Have {
         path,
         file_size,
@@ -162,7 +189,7 @@ fn handle_have(state: &mut SyncState, have: Have) -> Option<Message> {
         file.set_len(file_size).unwrap();
     }
 
-    let hashes = state.hashes.entry(path.clone()).or_insert_with(|| {
+    let hashes = hashes.entry(path.clone()).or_insert_with(|| {
         let absolute_path = env::current_dir().unwrap().join(&path);
         get_hashes(absolute_path)
             .unwrap()
@@ -178,7 +205,6 @@ fn handle_have(state: &mut SyncState, have: Have) -> Option<Message> {
     if local_hash.is_some() {
         println!("Chunk hash mismatch for: {path} ({start}..{end})");
     }
-    state.pending += 1;
     Some(Message::Request(Request::new(path, start, end)))
 }
 
